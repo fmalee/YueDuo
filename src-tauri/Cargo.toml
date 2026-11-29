@@ -60,3 +60,11 @@ opt-level = 3
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# 日常自用打包（npm run build:app）：保留 O3 与去符号，关闭 LTO 并启用多核增量编译，
+# 改 JSON/前端/少量 Rust 时大幅缩短重编耗时；正式发版（npm run build）仍走 release。
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
