@@ -31,7 +31,12 @@ import {
   openEditorContextMenu
 } from '@/composables/useEditorSetup'
 import { refreshStatusMetrics, setCursorLine } from '@/composables/useStatusMetrics'
-import { attachSessionEditor, captureProgress, schedulePersist } from '@/composables/useSession'
+import {
+  attachSessionEditor,
+  captureProgress,
+  scheduleDraftPersist,
+  schedulePersist
+} from '@/composables/useSession'
 import { useBookmarks } from '@/composables/useBookmarks'
 import { flushBookmarkDrift, handleBookmarkDrift } from '@/composables/useBookmarkDrift'
 import { showStatusMessage } from '@/composables/useStatusMessage'
@@ -137,7 +142,10 @@ function scheduleBlankTitle(tabId: string): void {
     // 已另存为/关闭的标签回到文件标签口径，不再覆盖
     if (!tab || tab.path) return
     const title = blankTitleOf(state.doc)
-    if (title !== tab.title) store.patchTab(tabIdToUpdate, { title })
+    if (title !== tab.title) {
+      store.patchTab(tabIdToUpdate, { title })
+      schedulePersist()
+    }
   }, BLANK_TITLE_THROTTLE_MS)
 }
 
@@ -169,9 +177,11 @@ onMounted(() => {
           const nextDirty = isDirty(tabId)
           if (nextDirty !== tab.dirty) {
             store.patchTab(tabId, { dirty: nextDirty })
+            schedulePersist()
           }
         }
         if (update.docChanged) {
+          scheduleDraftPersist(tabId)
           scheduleMetricsRefresh(update.view)
           if (tab?.path) {
             if (

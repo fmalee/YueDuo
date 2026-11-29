@@ -366,8 +366,14 @@ pub fn write_draft(
         .map_err(|e| e.to_string())?;
         return Ok(());
     }
+    // 写入非空草稿正文时同步把 dirty 置 1，避免 persist 尚未更新 dirty 时重启把草稿当成干净行；
+    // text=None（非 dirty 的 LRU 卸载，只存 view_state）保持 dirty 原值不变。
     db.execute(
-        "UPDATE session_tabs SET draft = ?1, view_state = ?2 WHERE id = ?3",
+        "UPDATE session_tabs
+            SET draft = ?1,
+                view_state = ?2,
+                dirty = CASE WHEN ?1 IS NOT NULL THEN 1 ELSE dirty END
+          WHERE id = ?3",
         params![blob, view, tab_id],
     )
     .map_err(|e| e.to_string())?;
@@ -497,6 +503,52 @@ mod tests {
         // has_draft 恢复口径：dirty 行无草稿 → 恢复按干净处理
         let restored = load_session(&db, "").unwrap();
         assert!(!restored.tabs[0].dirty);
+        fs::remove_dir_all(&_dir).unwrap();
+    }
+
+    #[test]
+    fn write_draft_marks_dirty_for_untitled_tab_and_preserves_clean_view_only() {
+        let (dir, db) = temp_db("draft-dirty");
+        // 先落盘一个空白新建标签（初始 dirty=false）和一个普通标签（dirty=false）
+        let snap = snapshot(vec![("t-blank", ""), ("t-clean", "/tmp/clean.txt")], Some("t-blank"));
+        persist_session(&db, &snap, "").unwrap();
+
+        // 空白标签写草稿正文 → 即使 persist 未再次跑，dirty 也同步置 1
+        write_draft(
+            &db,
+            "t-blank",
+            Some("新建标题\n正文第一段"),
+            &serde_json::json!({"engine": "cm6", "scrollTop": 0, "anchor": 10, "head": 10}),
+            None,
+            "",
+        )
+        .unwrap();
+
+        // 非脏标签仅写 view_state（text=None）→ 不得把 dirty 改成 true
+        write_draft(
+            &db,
+            "t-clean",
+            None,
+            &serde_json::json!({"engine": "cm6", "scrollTop": 120, "anchor": 0, "head": 0}),
+            None,
+            "",
+        )
+        .unwrap();
+
+        let restored = load_session(&db, "").unwrap();
+        let blank = restored.tabs.iter().find(|t| t.id == "t-blank").unwrap();
+        assert!(blank.dirty);
+        assert!(blank.has_draft);
+        let blank_draft = read_draft(&db, "t-blank").unwrap().unwrap();
+        assert_eq!(blank_draft.text.as_deref(), Some("新建标题\n正文第一段"));
+
+        let clean = restored.tabs.iter().find(|t| t.id == "t-clean").unwrap();
+        assert!(!clean.dirty);
+        assert!(clean.has_draft);
+        let clean_draft = read_draft(&db, "t-clean").unwrap().unwrap();
+        assert!(clean_draft.text.is_none());
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

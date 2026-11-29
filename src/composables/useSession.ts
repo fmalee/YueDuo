@@ -8,6 +8,7 @@ import {
   tabIdField
 } from '@/editor/codemirror'
 import {
+  fileClearDraft,
   fileWriteDraft,
   onSessionFlush,
   sessionFlushDone,
@@ -41,6 +42,8 @@ import { fileNameOf } from '../utils/format'
  * - progress/cursor Map 非 reactive：滚动是高频事件，绝不能进 Vue 响应式
  */
 const PERSIST_DEBOUNCE_MS = 2000
+/** 脏标签编辑停顿后防抖落盘草稿：避免 Dock 退出/强退/崩溃时丢新建或未保存正文 */
+const DRAFT_DEBOUNCE_MS = 2000
 
 interface CaretPos {
   line: number
@@ -61,6 +64,8 @@ const restoredView = new Map<string, RestoredView>()
 
 let editor: EditorView | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+const pendingDraftTabs = new Set<string>()
 let subscribed = false
 /** 验收注入：让下一次草稿写直接 reject（验证 persist 不被草稿失败牵连） */
 let failNextDraftWrite = false
@@ -170,6 +175,63 @@ export function applyPendingLineJump(tabId: string): boolean {
   return jumpToLine(line)
 }
 
+/** 取消待执行的草稿防抖落盘（换库/退出全量落盘前调用） */
+function clearScheduledDraftPersist(): void {
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  pendingDraftTabs.clear()
+}
+
+/**
+ * 编辑停顿后防抖落盘脏标签草稿（2 秒）：
+ * - 仍处于 dirty 的驻留标签写入 draft/viewState，防非正常退出丢正文
+ * - 已撤销回干净基线的驻留标签清理旧草稿，避免重启后读回已撤销内容
+ */
+export function scheduleDraftPersist(tabId: string): void {
+  pendingDraftTabs.add(tabId)
+  if (draftTimer) clearTimeout(draftTimer)
+  draftTimer = setTimeout(() => {
+    draftTimer = null
+    const ids = Array.from(pendingDraftTabs)
+    pendingDraftTabs.clear()
+    void flushScheduledDrafts(ids)
+  }, DRAFT_DEBOUNCE_MS)
+}
+
+async function flushScheduledDrafts(tabIds: string[]): Promise<void> {
+  const store = useTabsStore()
+  const writes: Promise<void>[] = []
+  for (const tabId of tabIds) {
+    const tab = store.tabs.find((t) => t.id === tabId)
+    const entry = getTabModel(tabId)
+    if (!tab || !entry) continue
+    if (!isDirty(tabId)) {
+      writes.push(
+        fileClearDraft(tabId).catch((e) =>
+          console.error(`[session] 清理已撤销草稿失败 ${tab.title}:`, e)
+        )
+      )
+      continue
+    }
+    if (editor && store.activeTabId === tabId) saveViewState(tabId, editor)
+    const state = getTabState(tabId) ?? entry.state
+    const meta = {
+      path: tab.path,
+      title: tab.title,
+      progressLine: progress.get(tabId) ?? 0,
+      lastFocusedAt: tab.lastFocusedAt
+    }
+    writes.push(
+      fileWriteDraft(tabId, state.doc.toString(), entry.viewState, meta).catch((e) =>
+        console.error(`[session] 草稿自动落盘失败 ${tab.title}:`, e)
+      )
+    )
+  }
+  await Promise.all(writes)
+}
+
 /** 标签增删/切换/滚动后 2 秒防抖落盘（方案 §1.8） */
 export function schedulePersist(): void {
   if (timer) clearTimeout(timer)
@@ -220,6 +282,7 @@ function resetSessionForSwitch(): void {
     clearTimeout(timer)
     timer = null
   }
+  clearScheduledDraftPersist()
   if (editor) {
     const settings = useSettingsStore()
     const reader = useReaderStore()
@@ -316,6 +379,7 @@ export async function retryMissingTabs(): Promise<void> {
  * 任一步失败都抛错，调用方据此放弃换库——旧库仍是活动库、数据未动。
  */
 export async function archiveSessionForSwitch(): Promise<void> {
+  clearScheduledDraftPersist()
   await flushBookmarkDrift()
   try {
     await useLibraryStore().flushReadStamps()
@@ -337,6 +401,7 @@ export async function archiveSessionForSwitch(): Promise<void> {
  * 3. 无论成败都回 flushDone，绝不卡住退出
  */
 async function flushForQuit(): Promise<void> {
+  clearScheduledDraftPersist()
   // 书签行号漂移先落库：它有 800ms 防抖，退出时可能还有未写的调整
   await flushBookmarkDrift()
   // 最近阅读的位置防抖（方案 §2.11）：退出前把待写时间戳落库（同 Python aboutToQuit）

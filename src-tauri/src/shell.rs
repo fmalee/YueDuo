@@ -113,7 +113,9 @@ pub fn install_menu(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app_menu.append(&PredefinedMenuItem::hide(app, Some("隐藏 悦读"))?)?;
     app_menu.append(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)?;
     app_menu.append(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)?;
-    app_menu.append(&PredefinedMenuItem::quit(app, Some("退出 悦读"))?)?;
+    // 自定义退出项走 app.exit(0) → ExitRequested(Some(0)) 触发退出握手；
+    // macOS PredefinedMenuItem::quit 直接发 NSApplication terminate:，会绕过握手丢失未落盘草稿。
+    add_item(&app_menu, app, "cmd:quit", "退出 悦读", Some("CmdOrCtrl+Q"))?;
 
     // ---- 文件 ----
     let file_menu = Submenu::with_id(app, "file", "文件", true)?;
@@ -316,6 +318,9 @@ pub fn install_menu(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         }
         let menu_state = app.state::<MenuState>();
         match id.as_str() {
+            "cmd:quit" => {
+                app.exit(0);
+            }
             "cmd:closeWindow" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.close();
