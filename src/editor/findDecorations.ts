@@ -42,7 +42,18 @@ export const clearFindHighlightEffect: StateEffectType<void> = StateEffect.defin
 const findHighlightField = StateField.define<FindHighlightPayload>({
   create: () => EMPTY_PAYLOAD,
   update(value, tr) {
-    let next = tr.docChanged ? EMPTY_PAYLOAD : value
+    // 文档变更时把旧命中随 changes 映射而非清空，避免防抖重扫前高亮整片消失再出现（闪烁）
+    let next = value
+    if (tr.docChanged && value.matches.length > 0) {
+      const mapped: FindHighlightRange[] = []
+      for (const m of value.matches) {
+        const from = tr.changes.mapPos(m.from, 1)
+        const to = tr.changes.mapPos(m.to, -1)
+        // 保留塌缩项（from>=to）以维持 currentIndex 对齐，渲染时会跳过
+        mapped.push({ from, to })
+      }
+      next = { matches: mapped, currentIndex: value.currentIndex }
+    }
     for (const effect of tr.effects) {
       if (effect.is(clearFindHighlightEffect)) {
         next = EMPTY_PAYLOAD

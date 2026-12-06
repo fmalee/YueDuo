@@ -286,7 +286,11 @@ export function useFindReplace(options: UseFindReplaceOptions) {
   function next(): void {
     const view = options.getEditor()
     if (!open.value || !view || !hasBoundDoc(view) || !matches.value.length) return
-    selectMatch((currentIndex.value + 1) % matches.value.length)
+    // 替换后当前项只高亮未选中：此时「下一项」应落在当前项本身，而非跳过它
+    const cur = matches.value[currentIndex.value]
+    const sel = view.state.selection.main
+    const selected = cur && sel.from === cur.from && sel.to === cur.to
+    selectMatch(selected ? (currentIndex.value + 1) % matches.value.length : currentIndex.value)
   }
 
   function previous(): void {
@@ -328,7 +332,24 @@ export function useFindReplace(options: UseFindReplaceOptions) {
     if (!matches.value.length) return
     let index = lowerBoundFrom(matches.value, match.from + insert.length)
     if (index >= matches.value.length) index = 0
-    selectMatch(index)
+    // 光标停在替换文本之后，仅高亮下一项、不选中，避免再点「下一项」跳过它
+    const caret = match.from + insert.length
+    currentIndex.value = index
+    selectingMatch = true
+    try {
+      view.dispatch({
+        selection: { anchor: caret },
+        effects: [
+          EditorView.scrollIntoView(
+            EditorSelection.range(matches.value[index].from, matches.value[index].to),
+            { y: 'center' }
+          ),
+          setFindHighlightEffect.of({ matches: matches.value, currentIndex: index })
+        ]
+      })
+    } finally {
+      selectingMatch = false
+    }
   }
 
   function replaceAllMatches(): void {
